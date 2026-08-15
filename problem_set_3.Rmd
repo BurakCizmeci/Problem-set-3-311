@@ -1,0 +1,498 @@
+---
+title: "PSIR 311 - Problem Set 3"
+output: html_document
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+Before the task I will upload the needed libraries first;
+
+```{r message=FALSE}
+# Includes readr, dplyr, ggplot2, stringr
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(stringr)
+library(lubridate)  # For date manipulation
+library(kableExtra) # For tables
+library(modelsummary) # For regression tables
+```
+
+**Question 1 (5 points)**
+
+Since the data is messy, we must clean it before the analysis. Please
+load the data and tell us what kind of problems you notice that prevent
+us from doing a simple analysis (such as time trends of estimated AKP
+vote share).
+
+```{r message=FALSE ,warning=FALSE}
+#data is in xlsx format
+library(readxl)
+```
+
+```{r message=FALSE,warning=FALSE}
+raw_data <- read_excel("/Users/burak/Desktop/Problem set 3/poll_data.xlsx")
+data %>%
+  
+  head() %>%
+  kbl(booktabs = TRUE, caption = "Raw Data Preview") %>%
+  kable_styling(
+    latex_options = c("striped", "scale_down", "HOLD_position"),
+    position = "center"
+  )
+```
+
+**Comments**:
+
+The problems that I noticed
+
+1)Date Format: May12-13 lacks year information and generates confussion
+at the first place
+
+2)Non-Numeric Votes: The cells under the columns of political parties
+have character values because of using "," in the Turkish numerical
+system, therefore Excel interprets these values as character variables.
+
+3)Missing values (NAs) are consistent
+
+**Question 2 (5 points)**
+
+Using the lubridate library, create two variables start_date and
+end_date for each survey. Make sure that these variables are date
+objects (Hint: the dmy() function can be useful). Also, create a
+mid_date variable, which is the mid-date between start and end dates of
+a survey. Show your code.
+
+Note: you can simply use the 15th day of the month if there is no clear
+information about when the survey is conducted.
+
+```{r message=FALSE,warning=FALSE}
+# Create date variables
+df_dates <- raw_data %>%
+  # Add year to make it parseable
+  mutate(date_str = paste(date, "2023")) %>%
+  # Replace Turkish months with English for automatic parsing
+  mutate(date_str = str_replace_all(date_str, c("May" = "May", "Nis" = "Apr", "Haz" = "Jun"))) %>%
+  # Extract start and end days using simple logic
+  # We assume the first number is start day, the number after '-' is end day
+  mutate(
+    start_day = parse_number(date_str),
+    # If there is a hyphen, extract the part after it. If not, use start_day.
+    end_day = if_else(str_detect(date_str, "-"), 
+                      parse_number(str_remove(date_str, ".*-")), 
+                      start_day)
+  ) %>%
+  # Create Date objects using 'dmy' (Day-Month-Year) from lubridate
+  # We construct a string like "12 May 2023" and convert it
+  mutate(
+    # Extract month name
+    month_name = str_extract(date_str, "[A-Za-z]+"),
+    start_date = dmy(paste(start_day, month_name, "2023")),
+    end_date   = dmy(paste(end_day, month_name, "2023")),
+    # Calculate mid_date (average of start and end)
+    mid_date   = start_date + (end_date - start_date) / 2
+  )
+
+# Check the new columns
+head(df_dates %>% select(date, mid_date))
+```
+
+**Question 3 (5 points)**
+
+Create a new poll_company_clean variable to clean poll company names and
+make sure to have identical names for the same polling company. Then,
+report the 5 company that have the most surveys in the data. Show your
+code.
+
+```{r message=FALSE,warning=FALSE}
+# Clean company names
+df_clean <- df_dates %>%
+  mutate(
+    # Remove anything inside brackets
+    poll_company_clean = str_remove(poll_company, "\\[.*\\]"),
+    # Remove extra spaces
+    poll_company_clean = str_trim(poll_company_clean)
+  )
+
+# Find top 5 companies
+df_clean %>%
+  count(poll_company_clean) %>%
+  arrange(desc(n)) %>%
+  head(5)
+```
+
+**Question 4 (5 points)**
+
+Create an other_total variable that combines the vote shares of all
+political parties except AKP, MHP,CHP, IYI, and Yesil party. Report the
+average vote shares for all six variables (AKP, MHP, CHP, IYI, Yesil,and
+others) in a formatted table (i.e., I do not want to see printed results
+but publication-ready formatted table).Hint: You can use the kableExtra
+library to create the table. Do not forget to round the averages so that
+you have three decimal places.
+
+```{r message=FALSE,warning=FALSE}
+# Convert columns to numeric
+df_numeric <- df_clean %>%
+  mutate(
+    # Function to clean numbers: replace comma with dot, remove non-numeric
+    across(c(akp, mhp, chp, iyi, yesil), 
+           ~ as.numeric(str_replace(., ",", ".")))
+  ) %>%
+  # Calculate 'other_total' (Residual vote)
+  # Total must be 100. So Other = 100 - (Sum of main parties)
+  rowwise() %>%
+  mutate(other_total = 100 - sum(c(akp, mhp, chp, iyi, yesil), na.rm = TRUE)) %>%
+  ungroup()
+
+# Create summary table
+table_data <- df_numeric %>%
+  summarise(
+    AKP_Mean = mean(akp, na.rm = TRUE),
+    MHP_Mean = mean(mhp, na.rm = TRUE),
+    CHP_Mean = mean(chp, na.rm = TRUE),
+    IYI_Mean = mean(iyi, na.rm = TRUE),
+    Yesil_Mean = mean(yesil, na.rm = TRUE),
+    Others_Mean = mean(other_total, na.rm = TRUE)
+  )
+
+# Print formatted table
+kbl(table_data, caption = "Average Vote Shares (2023 Election Polls)") %>%
+  kable_styling()
+```
+
+**Question 5 (6 points)**
+
+Now, create a scatterplot in which you put the estimated AKP vote share
+on the y-axis and the poll date on the x-axis. Also, add a fitted linear
+line on top of the scatterplot and a horizontal reference line for the
+AKP’s actual vote share in the election (35.62). What is your
+conclusion? Do poll companies do a good job of predicting the AKP’s
+actual vote share in the election? Show your code.
+
+```{r message=FALSE,warning=FALSE}
+# Define actual election result
+actual_akp <- 35.62
+
+# Plot
+ggplot(df_numeric, aes(x = mid_date, y = akp)) +
+  geom_point(color = "blue") +
+  # Add trend line (Linear Regression)
+  geom_smooth(method = "lm", color = "red") +
+  # Add actual result line
+  geom_hline(yintercept = actual_akp, linetype = "dashed") +
+  labs(title = "AKP Vote Estimates Over Time",
+       x = "Date", y = "Vote Share (%)") +
+  theme_minimal()
+```
+
+**Comments:**
+
+The plot reveals a clear discrepancy between polling estimates and the
+actual election result. Most data points and the fitted trend line are
+positioned above the horizontal reference line (35.62%), indicating that
+the majority of polling firms consistently overestimated the AKP’s vote
+share.
+
+Furthermore, the positive slope of the trend line suggests that firms
+predicted an increase in support as the election date approached.
+Overall, the consistent positioning of estimates above the actual result
+points to a systematic upward bias rather than random error.
+Consequently, the polling companies performed poorly in predicting the
+true election outcome.
+
+**Question 6 (10 points)**
+
+Now, divide the AKP’s vote by 100 so it is a share variable. Construct a
+95% and 99% confidence interval around the estimated AKP vote share
+using standard normal distribution approximation. Show your code. Note
+that you can model each respondent’s answer as a binary random variable
+(1 if the respondent said they would vote for AKP and 0 otherwise),
+which is a Bernoulli random variable. Therefore, V(X) = p× (1− p) where
+E(Xn) = p.
+
+```{r message=FALSE,warning=FALSE}
+# Calculate Standard Error and CI
+df_ci <- df_numeric %>%
+  mutate(
+    
+    sample_clean = str_remove_all(sample, "\\."),
+    
+    sample_clean = as.numeric(na_if(sample_clean, "–")),
+    
+    # Convert percentage to probability (0 to 1)
+    p_hat = akp / 100,
+    
+    # Standard Error Formula: sqrt(p * (1-p) / n)
+    # Hesapmalamada temizlediğimiz 'sample_clean'i kullanıyoruz
+    se = sqrt((p_hat * (1 - p_hat)) / sample_clean),
+    
+    # 95% Confidence Interval (Z = 1.96)
+    ci_lower = p_hat - 1.96 * se,
+    ci_upper = p_hat + 1.96 * se
+  ) %>%
+  # Örneklem sayısı olmayan (NA) satırları analizden çıkar
+  filter(!is.na(se))
+
+# Show code output snippet
+head(df_ci %>% select(poll_company_clean, sample_clean, p_hat, se, ci_lower, ci_upper))
+```
+
+**Question 7 (4 points)**
+
+Using the constructed 95% confidence intervals in the previous question,
+create a scatterplot where you have the estimated AKP vote share
+variable and its confidence interval in the y-axis and poll date in the
+x-axis. Also, add the reference horizontal line for the AKP’s actual
+vote share (0.3562). Is AKP’s actual vote share more likely to be in the
+95% confidence interval as elections approach? What is your
+conclusion?Note:given thatthere aremultiple
+surveysonthesamedate,pleaseusetheposition = position_dodge2(width= 1)
+argument to slightly dodge points that overlap.
+
+```{r message=FALSE,warning=FALSE}
+actual_prop <- 0.3562
+
+ggplot(df_ci, aes(x = mid_date, y = p_hat, color = poll_company_clean)) +
+  # Error bars represent the Confidence Interval
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 1) +
+  geom_point() +
+  # Actual result line
+  geom_hline(yintercept = actual_prop, linetype = "dashed") +
+  labs(title = "95% Confidence Intervals vs Actual Result",
+       y = "Proportion") +
+  theme_minimal()
+```
+
+**Comments**:
+
+40% the companies estimated values within the confidence interval, but
+also more than half of them calculated wrong, hence their way of
+conducting research or some key aspects of their methodology could be
+inappropriate, as it is not consistent with the real election results.
+
+**Question 8 (10 points)**
+
+Create a scatterplot with the sample size on the x-axis and standard
+errors (which you calculated in Question 6) on the y-axis. What do you
+observe? Why do you think this happens?
+
+```{r message=FALSE,warning=FALSE}
+# Verinin sayısal olduğundan emin olalım
+df_ci$sample <- as.numeric(as.character(df_ci$sample))
+
+ggplot(df_ci, aes(x = sample, y = se)) +
+  geom_point() +
+  
+  geom_smooth(method = "loess", se = FALSE, color = "blue") +
+  
+  scale_x_continuous(n.breaks = 10) + 
+  labs(title = "Relationship between Sample Size and Standard Error",
+       x = "Sample Size (n)", 
+       y = "Standard Error") +
+  theme_minimal() + 
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1)) # 
+```
+
+**Comments**:
+
+It represents the law of large numbers, which says if the sample size
+increases , the standart errors will decrease where most results
+converges into average mean (acted like limits go to infinity). As we
+expand the sample size, the sample becomes more representative of the
+population (assuming random selection). Thus, as we collect more data
+(larger sample), our estimate becomes more precise and the uncertainty
+(error) around the mean decreases.
+
+**Question 9 (5 points)**
+
+Please report the share of polls that include the actual AKP’s vote
+share within its 95% confidence interval. Why do you think most polls
+miss the actual vote share? Discuss.
+
+```{r message=FALSE,warning=FALSE}
+# Check if actual result is inside the interval
+coverage <- df_ci %>%
+  mutate(success = (ci_lower <= actual_prop) & (ci_upper >= actual_prop))
+
+
+mean(coverage$success)
+```
+
+**Comments**:
+
+Regarding to outcome, more than 60% of the poll companies which
+estimated results that are highly inconsistent with the actual outcome,
+they could be lacking from some issues that would generate high error
+rates. One of them is size of the people who attended the polls,since
+when we look at the sizes we see that most of them were under the 10.000
+participants, which are quitely inadequate when we compare them with for
+example US poll companies which have greater participants. Additionally,
+methodological issues such as taking samples from same cities or
+specific regions, genders or age groups can also determine the outcome
+of the election, or herding behaviour problem or lack of indepedence
+during the collection of data.
+
+**Question 10 (5 points)**
+
+Repeat the exercise in Question 6, but construct the 95% confidence
+intervals using t-distribution. Report the average lower and upper bound
+of the 95% confidence intervals from the t-distribution and the standard
+normal approximation. Do you see any difference? Why/why not?
+
+```{r message=FALSE,warning=FALSE}
+
+df_t <- df_ci %>%
+  mutate(
+    # Degrees of freedom = n - 1
+    df = sample_clean - 1,
+    # Critical value from t-distribution instead of 1.96
+    t_crit = qt(0.975, df),
+    ci_lower_t = p_hat - t_crit * se,
+    ci_upper_t = p_hat + t_crit * se
+  )
+
+# Compare widths
+head(df_t %>% select(sample, ci_upper, ci_upper_t))
+```
+
+**Comments**:
+
+I observe no significant difference between the bounds calculated using
+the t-distribution and the normal distribution. This is primarily due to
+the fact that our sample sizes are suﬀiciently large. Since,
+t-distribution is generating a significant differences where their edge
+becomes broader, only when sample size is small enough.
+
+**Question 11 (15 points)**
+
+Do politically connected survey companies report the AKP vote share more
+than others? Although it is hard to operationalize which companies are
+politically connected to the government, one can look at ownership
+information since it is publicly available in Turkey (here:
+[https://www.ticaretsicil.gov.tr).](https://www.ticaretsicil.gov.tr).)
+The following four companies can be defined as “politically connected”
+based on media reports: Areda, ADA, ORC, and Optimar. For the sake of
+this exercise, we will treat these companies as “politically connected”
+and others as “politically unconnected.”This exercise will test the
+hypothesis that politically connected survey companies report AKP vote
+share more than others. Using a two-sample t-test, conduct a hypothesis
+test to determine whether the difference in estimated AKP vote shares
+between politically connected polling firms and others is statistically
+significant at the 5% level. Please carefully interpret the resulting
+p-value and confidence interval and show your code. What is your overall
+conclusion?
+
+```{r message=FALSE,warning=FALSE}
+# Define connected companies
+connected <- c("Areda Survey", "ADA", "ORC", "Optimar")
+
+# Create a dummy variable (1 if connected, 0 if not)
+df_hyp <- df_numeric %>%
+  mutate(is_connected = if_else(poll_company_clean %in% connected, 1, 0))
+
+# Perform T-test
+t.test(akp ~ is_connected, data = df_hyp)
+
+
+```
+
+**Comments**:
+
+Our analysis compares politically connected firms to other firms.
+Connected firms estimated a higher AKP vote share (37.99%) than others
+(36.53%), with a difference of 1.46 points. However, the Welch t-test
+shows a p-value of 0.1713, which is greater than 0.05. This means the
+result is not statistically significant.
+
+Additionally, the 95% confidence interval is between -0.69 and 3.60.
+Since this range includes zero, (despite the fact that effect is most
+likely to be a positive value )the true difference might be zero.
+Therefore, we fail to reject the null hypothesis. There is no strong
+evidence of systematic bias; the difference is likely just due to
+chance.
+
+**Question 12 (15 points)**
+
+Now, use a linear regression and repeat the same analysis you did in
+Question 11. That is, estimate the parameters of the following model:
+AKPVoteit = α+ β1PoliticalConnectionit + ϵit where the variables are
+defined as in Question 11. Please use the modelsummary package to
+present your regression results in a nicely formatted table. Your table
+should look like as follows:
+
+```{r message=FALSE,warning=FALSE}
+# Fit linear model
+model1 <- lm(akp ~ is_connected, data = df_hyp)
+
+# Show results using modelsummary as requested
+modelsummary(model1, stars = TRUE, title = "Effect of Political Connection")
+```
+
+**Comments**:
+
+This regression analysis examines the relationship between political
+connections and reported AKP vote shares. The baseline estimate for
+firms without political connections is 36.53%, which is a highly
+reliable starting point. The model suggests that politically connected
+firms report vote shares that are, on average, 1.46 percentage points
+higher.
+
+However, this difference is not statistically significant (p \> 0.05).
+This means we cannot rule out the possibility that the gap is simply due
+to chance rather than a real effect. Additionally, the model explains
+only about 5.3% of the total variation in the data (R-squared = 0.053).
+This very low explanatory power implies that political connection is not
+a strong predictor of polling results. Other unmeasured factors, such as
+survey timing or methodology, likely play a much larger role in
+determining the outcome.
+
+**Question 13 (10 points)**
+
+Now revise the model in Question 12 to estimate the following: AKPVoteit
+= α+ β1PoliticalConnectionit + β2PollMayit + β3PoliticalConnectionit ×
+PollMayit + ϵit where Poll Mayit is 1 if the poll i at time t is
+finished in May and 0 otherwise. What does the β3 capture in this
+regression? What about β1? Explain and report the results.
+
+```{r message=FALSE,warning=FALSE}
+# Create May dummy variable
+df_reg <- df_hyp %>%
+  mutate(is_may = if_else(month(mid_date) == 5, 1, 0))
+
+# Fit model with interaction (*)
+model2 <- lm(akp ~ is_connected * is_may, data = df_reg)
+
+modelsummary(list(model1, model2), stars = TRUE)
+```
+
+**Comments**:
+
+Model Overview Model 2 is a significant improvement over the first
+model. The R-squared value tripled (from 0.053 to 0.160), which proves
+that including the timing of the poll is essential for understanding the
+data.
+
+Explanation of Coefficients
+
+-   Intercept (35.341): This is the baseline reference point. It
+    represents the estimated AKP vote share specifically for
+    non-connected firms in April.
+
+-   B1 (Political Connection): This coefficient shows the difference in
+    the baseline month (April). It indicates that politically connected
+    firms reported significantly higher vote shares than non-connected
+    firms in April (statistically significant at p \< 0.05).
+
+-   B2 (Poll in May): This represents the time trend for the baseline
+    group. It shows that non-connected firms reported a significant
+    increase of 2.15 percentage points in AKP support when moving from
+    April to May.
+
+-   B3 (Interaction Term): This measures the
+    "difference-in-differences." It tests if the trend for connected
+    firms was different from the others in May. Although the value is
+    -1.949, it is not statistically significant. This means there is no
+    statistical evidence that connected firms followed a different trend
+    than the general increase observed in May.
